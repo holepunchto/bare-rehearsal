@@ -49,6 +49,10 @@
     "prettier": "^3.10.3",
     "prettier-config-holepunch": "^2.0.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/holepunchto/bare-rehearsal.git"
+  },
   "author": "Holepunch Inc",
   "license": "Apache-2.0"
 }
