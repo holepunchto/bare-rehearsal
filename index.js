@@ -10,6 +10,8 @@ const { run, controlling, remeasure } = require('./lib/terminal')
 const { workshop, lint, shellOptions } = require('./lib/workshop')
 const text = require('./lib/text')
 const fake = require('./lib/fake')
+const report = require('./lib/report')
+const { Journal } = require('./lib/journal')
 
 // The classes, with the workshop already in them:
 //
@@ -64,6 +66,8 @@ module.exports = {
   note,
   text,
   fake,
+  report,
+  Journal,
   controlling,
   remeasure
 }

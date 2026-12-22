@@ -240,6 +240,8 @@ module.exports = {
     ''
   ],
   createWorld: (state) => new World(state),
+  // nothing in jot's world comes from a secret: a report may have all of it
+  shareState: (state) => state,
   freshWorld: (n) => new World(World.fresh({ seed: 'jot-drill-' + n })),
   facts,
   steps,

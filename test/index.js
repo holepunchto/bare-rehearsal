@@ -15,7 +15,8 @@ const {
   complete,
   text
 } = require('..')
-const { rig, walk, screen, fits, check } = require('../testing')
+const { rig, walk, screen, fits, check, play, replay } = require('../testing')
+const report = require('../lib/report')
 const jot = require('../examples/jot/workshop')
 
 // A workshop to break, one field at a time.
@@ -588,6 +589,35 @@ test('a click on a key copies it, wrapped over rows or not; `copy` takes the las
   t.is(copied.length, 4, 'no such line: nothing copied')
 })
 
+test('copy after report takes the report path, not the key before it, and keeps it out of the journal', async (t) => {
+  const dir = path.join(os.tmpdir(), 'bare-rehearsal-copy-' + Date.now())
+  fs.mkdirSync(dir, { recursive: true })
+  t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const copied = []
+  const s = screen(jot, { clipboard: (v) => copied.push(v) })
+  s.resize(100, 30)
+  await s.type('jot init\r')
+  await s.type('jot share\r')
+  const link = s.app.shell.lines.map(text.strip).find((l) => l.startsWith('jot://'))
+  t.ok(link, 'a link on screen before the report')
+  const file = path.join(dir, 'r.json')
+  await s.type(`report ${file}\r`)
+  await s.type('copy\r')
+  t.alike(copied, [file], '`copy` right after report: its path, as report says')
+  t.ok(s.shown().includes('copied ' + file))
+  await s.type('copy report\r')
+  t.is(copied[1], file, '`copy report`: the path, whatever came after')
+  await s.type(`echo "${'d'.repeat(24)}"\r`)
+  await s.type('copy\r')
+  t.is(copied[2], 'd'.repeat(24), 'a key printed after the report: `copy` takes that')
+  await s.type('copy report\r')
+  t.is(copied[3], file, '`copy report` still finds the path')
+  t.absent(JSON.stringify(s.app.journal.entries()).includes(dir), 'the path is in no journal entry')
+  await s.type('clear\r')
+  await s.type('copy report\r')
+  t.is(copied.length, 4, 'cleared: no report here to copy')
+})
+
 test('several terminals are kept between runs, each where it was', async (t) => {
   const dir = path.join(os.tmpdir(), 'bare-rehearsal-two-' + Date.now())
   const file = path.join(dir, 'state.json')
@@ -608,7 +638,10 @@ test('several terminals are kept between runs, each where it was', async (t) => 
 test('a rehearsal is kept between runs, and reset asks first', async (t) => {
   const file = path.join(os.tmpdir(), `bare-rehearsal-test-${os.pid()}-${Date.now()}.json`)
   const { store } = bind(jot)
-  t.teardown(() => store.clear(file))
+  t.teardown(() => {
+    store.clear(file)
+    fs.rmSync(file.replace(/\.json$/, '.journal.jsonl'), { force: true })
+  })
   let s = screen(jot, { keep: true, state: file })
   await s.type('jot init\r\r')
   t.ok(fs.existsSync(file))
@@ -624,6 +657,34 @@ test('a rehearsal is kept between runs, and reset asks first', async (t) => {
   t.is(s.app.world.state.notebook, null)
 })
 
+test('--fresh starts over with a new journal; without it the journal goes on', async (t) => {
+  const file = path.join(os.tmpdir(), `bare-rehearsal-test-${os.pid()}-${Date.now()}-fresh.json`)
+  const journal = file.replace(/\.json$/, '.journal.jsonl')
+  const { store } = bind(jot)
+  t.teardown(() => {
+    store.clear(file)
+    fs.rmSync(journal, { force: true })
+  })
+  const lines = () => fs.readFileSync(journal, 'utf8').trim().split('\n').map(JSON.parse)
+  let s = screen(jot, { keep: true, state: file })
+  await s.type('jot init\r\r')
+  s = screen(jot, { keep: true, state: file })
+  await s.type('jot add "kept"\r')
+  const before = lines()
+  t.is(before.filter((e) => e.type === 'start').length, 2, 'a resume adds to the journal')
+  s = screen(jot, { keep: true, state: file, fresh: true })
+  t.is(s.app.course.step.id, 'init', 'started over')
+  const after = lines()
+  t.is(after.length, 1, 'a new journal')
+  t.is(after[0].type, 'start')
+  t.absent(after[0].resumed)
+  t.absent(
+    after.some((e) => e.type === 'snapshot'),
+    'no snapshot: nothing it began part way'
+  )
+  t.absent(JSON.stringify(s.app.report()).includes('kept'), 'nothing of the run before')
+})
+
 test('text keeps colour when it wraps, and fits exactly', (t) => {
   const rows = text.wrap(text.green('abcdef'), 3)
   t.is(rows.length, 2)
@@ -636,4 +697,547 @@ test('text keeps colour when it wraps, and fits exactly', (t) => {
     ['run', 'a b c', 'now'],
     'a command is not broken'
   )
+})
+
+// ── the journal, notes and reports ──────────────────────────────────────────
+
+const F2 = '\x1bOQ'
+const entries = (s, type) => s.app.journal.entries().filter((e) => !type || e.type === type)
+
+// jot, and a command that asks for a password twice and a name
+const asking = {
+  ...jot,
+  programs: {
+    ...jot.programs,
+    lock: async (args, io) => {
+      const a = await io.password('Password: ')
+      const b = await io.password('Again: ')
+      const name = await io.ask('Name: ')
+      io.out(a === b ? 'locked for ' + name : 'they differ')
+      return a === b ? 0 : 1
+    }
+  }
+}
+
+test('the journal: each command, how it ended, what it printed, and not what the rehearsal said', async (t) => {
+  const s = screen(jot)
+  await s.type('jot init\r')
+  const [start] = entries(s, 'start')
+  t.is(start.resumed, false)
+  const [command] = entries(s, 'command')
+  t.is(command.line, 'jot init')
+  t.is(command.term, 'main')
+  t.is(command.step, 'init')
+  t.is(command.cwd, '/home/you/notes')
+  const [result] = entries(s, 'result')
+  t.is(result.n, command.n)
+  t.is(result.code, 0)
+  t.alike(
+    result.out,
+    ['✔ Started notebook "notes"'],
+    'what jot printed, not the ticks and "step done" the rehearsal printed after it'
+  )
+  t.ok(entries(s, 'tick').length > 0)
+  await s.type('jot nope\r')
+  t.not(entries(s, 'result').pop().code, 0, 'a refusal is kept with its code')
+  await s.type('hint\r')
+  t.ok(entries(s, 'command').pop().word, 'a rehearsal word is marked as one')
+  t.alike(entries(s, 'result').pop().out, [], 'and what it says is not kept')
+  t.ok(entries(s, 'hint').pop().text)
+  await s.type('\r')
+  const [step] = entries(s, 'step')
+  t.alike([step.from, step.to, step.via], ['init', 'add', 'enter'])
+})
+
+test('a password never reaches the journal: the same one has the same stand-in', async (t) => {
+  const s = screen(asking)
+  await s.type('lock\r')
+  await s.type('hunter2\r')
+  await s.type('hunter2\r')
+  await s.type('ann\r')
+  await s.type('lock\r')
+  await s.type('hunter2\r')
+  await s.type('other\r')
+  await s.type('bob\r')
+  const asks = entries(s, 'ask')
+  t.alike(
+    asks.map((e) => [e.label, e.kind, e.answer]),
+    [
+      ['Password:', 'password', 'secret-1'],
+      ['Again:', 'password', 'secret-1'],
+      ['Name:', 'ask', 'ann'],
+      ['Password:', 'password', 'secret-1'],
+      ['Again:', 'password', 'secret-2'],
+      ['Name:', 'ask', 'bob']
+    ]
+  )
+  const all = JSON.stringify(s.app.journal.entries())
+  t.absent(
+    all.includes('hunter2') || all.includes('other') || all.includes('*****'),
+    'nor its length'
+  )
+  t.alike(
+    entries(s, 'result').map((e) => e.code),
+    [0, 1]
+  )
+  const again = await replay(s.app.report(), asking)
+  t.ok(again.same, 'and a replay with the stand-ins goes the same way')
+})
+
+test('F2: a note about the step, kept or dropped, and over an editor too', async (t) => {
+  let saved = null
+  const w = {
+    ...jot,
+    editors: {
+      'jot.json': {
+        open: () => ({
+          update: (msg) => (msg.is('ctrl+s') ? 'save' : null),
+          view: () => ['THE FORM'],
+          value: () => ({ ok: 1 })
+        }),
+        save: (world, value) => (saved = value)
+      }
+    }
+  }
+  const s = screen(w)
+  s.resize(80, 24)
+  t.ok(s.shown().includes('F2 feedback'), 'the footer says so')
+  await s.type('jot init\r')
+  await s.type(F2)
+  t.ok(s.app.editor && s.app.editor.note)
+  t.ok(s.shown().includes('A note about this step'))
+  await s.type('the hint was vague')
+  await s.type('\x1b[C') // →: the next kind
+  await s.type('\x13') // ctrl+s
+  t.is(s.app.editor, null)
+  const [note] = entries(s, 'feedback')
+  t.is(note.kind, 'docs')
+  t.is(note.text, 'the hint was vague')
+  t.is(note.step, 'init')
+  t.alike(note.last, ['jot init'])
+  t.ok(s.shown().includes('note kept'))
+
+  await s.type(F2 + 'never mind\x03') // ctrl+c drops it
+  t.is(entries(s, 'feedback').length, 1)
+
+  await s.type('vim jot.json\r')
+  t.ok(s.shown().includes('THE FORM'))
+  await s.type(F2 + 'about the form\x13')
+  t.ok(s.shown().includes('THE FORM'), 'the editor is back after the note')
+  await s.type('\x13')
+  t.alike(saved, { ok: 1 })
+  t.absent(s.app.shell.busy, 'and the command that opened it ends')
+  t.alike(entries(s, 'edit').pop().value, { ok: 1 })
+  t.is(entries(s, 'feedback').length, 2)
+
+  await s.type('feedback stuck: lost at this step\r')
+  const last = entries(s, 'feedback').pop()
+  t.alike([last.kind, last.text], ['stuck', 'lost at this step'])
+  t.is(entries(s, 'command').pop().line, 'feedback', 'the words of a note are in the note only')
+})
+
+test('report: one file, with the journal and what it ran on, and no path of yours', async (t) => {
+  const dir = path.join(os.tmpdir(), 'bare-rehearsal-report-' + Date.now())
+  fs.mkdirSync(dir, { recursive: true })
+  t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const w = {
+    ...jot,
+    toolVersion: '1.2.3',
+    source: { dir: path.join(__dirname, '..'), package: require('../package.json') }
+  }
+  const s = screen(w)
+  s.resize(100, 30)
+  await s.type('jot init\r')
+  await s.type('feedback a note\r')
+  await s.type(`report ${dir}/r.json\r`)
+  t.ok(s.shown().includes('A report of this rehearsal: 1 commands, 1 note'))
+  t.ok(s.shown().includes(dir + '/r.json'), 'it says where')
+  const raw = fs.readFileSync(path.join(dir, 'r.json'), 'utf8')
+  const r = JSON.parse(raw)
+  t.is(r.report, 1)
+  t.is(r.about.workshop.id, 'jot-rehearsal')
+  t.alike(r.about.tool, { name: 'jot', version: '1.2.3' })
+  t.ok(/^sha256:[0-9a-f]{64}$/.test(r.about.fingerprint), 'the fingerprint of its files')
+  t.ok(
+    r.about.commit === null || /^[0-9a-f]{40}$/.test(r.about.commit),
+    'its commit, if a checkout'
+  )
+  t.ok(/^sha256:/.test(r.about.rehearsal.fingerprint), "and bare-rehearsal's")
+  t.is(
+    r.about.fingerprint,
+    report.fingerprint(path.join(__dirname, '..'), require('../package.json'))
+  )
+  t.is(r.progress.step, 'init')
+  t.ok(r.journal.some((e) => e.type === 'feedback' && e.text === 'a note'))
+  t.absent(raw.includes(dir), 'the path typed is not in it')
+  t.absent(raw.includes(os.homedir()), 'nor the home folder')
+})
+
+test('play and replay: a session played again goes the same way, and a change shows', async (t) => {
+  for (const w of [jot, twoTerminals]) {
+    const { s, problems } = await play(w)
+    t.alike(problems, [], w.id + ' plays through')
+    const r = s.app.report()
+    const again = await replay(r, w)
+    t.ok(again.same, w.id + ' replays the same')
+    t.ok(again.journal.filter((e) => e.type === 'command').length > 3)
+  }
+  const { s } = await play(twoTerminals)
+  t.ok(
+    entries(s, 'result').some((e) => e.code === null),
+    'a server left running is in the journal'
+  )
+  const r = s.app.report()
+  const changed = JSON.parse(JSON.stringify(r))
+  const one = changed.journal.find((e) => e.type === 'result' && e.code === 0 && e.out.length)
+  one.out = ['not what it printed']
+  one.code = 2
+  const again = await replay(changed, twoTerminals)
+  t.absent(again.same)
+  t.absent(again.trace.same)
+  t.is(again.outputs.length, 1)
+  t.alike(again.outputs[0].expected, ['not what it printed'])
+})
+
+test('a session over two runs replays, and one the journal began part way starts from its snapshot', async (t) => {
+  const dir = path.join(os.tmpdir(), 'bare-rehearsal-runs-' + Date.now())
+  const state = path.join(dir, 'state.json')
+  t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const first = await play(twoTerminals, {
+    until: 'ping',
+    screen: screen(twoTerminals, { keep: true, state })
+  })
+  t.ok(
+    first.s.app.terms.some((term) => term.shell.busy),
+    'the server runs when they leave'
+  )
+  await first.s.type('\x04')
+  const s = screen(twoTerminals, { keep: true, state })
+  t.ok(fs.existsSync(path.join(dir, 'state.journal.jsonl')), 'the journal is beside the state')
+  await play(twoTerminals, { screen: s })
+  const r = s.app.report()
+  t.alike(
+    r.journal.filter((e) => e.type === 'start').map((e) => e.resumed),
+    [false, true]
+  )
+  t.ok(r.journal[0].about, 'a run says what it ran on')
+  t.is(r.session.runs, 2)
+  t.ok((await replay(r, twoTerminals)).same, 'replayed, the server stops where they left')
+
+  // a journal begun on a rehearsal under way: from where it was
+  const s1 = screen(jot, { keep: true, state: path.join(dir, 'jot.json') })
+  await s1.type('jot init\r\r')
+  fs.rmSync(path.join(dir, 'jot.journal.jsonl'))
+  const s2 = screen(jot, { keep: true, state: path.join(dir, 'jot.json') })
+  const [, snap] = s2.app.journal.entries()
+  t.is(snap.type, 'snapshot')
+  t.is(snap.course.index, 1)
+  t.alike(snap.history, [], 'without what was typed')
+  await play(jot, { screen: s2 })
+  t.ok((await replay(s2.app.report(), jot)).same)
+})
+
+test('with nothing saved, the journal is kept in memory, for a report', async (t) => {
+  const s = screen(jot, { keep: false })
+  await s.type('jot init\r')
+  t.is(s.app.journal.file, null)
+  t.is(s.app.report().journal.filter((e) => e.type === 'command').length, 1)
+})
+
+test('the digest: each step, stuck points by rule, notes, and a night away is not time on a step', (t) => {
+  const at = (min) => new Date(Date.UTC(2026, 0, 1, 9, 0) + min * 60000).toISOString()
+  const e = (min, session, type, data = {}) => ({
+    t: at(min),
+    session,
+    step: 'add',
+    term: 'main',
+    type,
+    ...data
+  })
+  const journal = [
+    e(0, 'a', 'start', { resumed: false }),
+    e(1, 'a', 'command', { n: 1, line: 'jot ad x' }),
+    e(1, 'a', 'result', { n: 1, code: 1, out: ['jot: unknown command ad'] }),
+    e(2, 'a', 'command', { n: 2, line: 'jot add' }),
+    e(2, 'a', 'result', { n: 2, code: 1, out: ['jot: missing <text>'] }),
+    e(3, 'a', 'command', { n: 3, line: 'jot add -x' }),
+    e(3, 'a', 'result', { n: 3, code: 1, out: ['jot: unknown flag -x'] }),
+    e(4, 'a', 'feedback', {
+      kind: 'docs',
+      text: 'the help never says\nhow to quote',
+      unmet: ['a note']
+    }),
+    e(600, 'b', 'start', { resumed: true }),
+    e(601, 'b', 'command', { n: 1, line: 'jot add "hi"' }),
+    e(601, 'b', 'result', { n: 1, code: 0, out: ['added'] })
+  ]
+  const md = report.digest({
+    report: 1,
+    created: at(602),
+    session: { id: 'a', runs: 2 },
+    about: { workshop: { id: 'jot-rehearsal', title: 'jot rehearsal' }, tool: { name: 'jot' } },
+    progress: {
+      step: 'add',
+      index: 1,
+      finished: false,
+      steps: [{ id: 'add', title: 'Add a note', goals: [] }]
+    },
+    journal
+  })
+  t.ok(
+    md.includes('| add: Add a note | 5m | 4 | 3 |'),
+    'four commands, three refused, five minutes'
+  )
+  t.ok(md.includes('3 refused commands in a row'))
+  t.ok(md.includes('$ jot add -x  → 1'))
+  t.ok(md.includes('    jot: unknown flag -x'), 'with what they printed')
+  t.ok(md.includes('**docs** at step add (Add a note): the help never says / how to quote'))
+  t.absent(md.includes('with nothing typed'), 'the night between runs is no stuck point')
+})
+
+// jot, with passwords kept in the world (as a digest): setpw <name>, open <name>
+const vault = {
+  ...jot,
+  programs: {
+    ...jot.programs,
+    setpw: async (args, io, shell) => {
+      const a = await io.password('Password: ')
+      const b = await io.password('Again: ')
+      if (a !== b) return io.err('they differ') || 1
+      const pw = (shell.world.state.pw = shell.world.state.pw || {})
+      pw[args[0]] = require('bare-crypto')
+        .createHash('sha256')
+        .update('salt:' + a)
+        .digest('hex')
+      return 0
+    },
+    open: async (args, io, shell) => {
+      const a = await io.password('Password: ')
+      const pw = shell.world.state.pw || {}
+      const ok =
+        pw[args[0]] ===
+        require('bare-crypto')
+          .createHash('sha256')
+          .update('salt:' + a)
+          .digest('hex')
+      io.out(ok ? 'opened' : 'wrong password')
+      return ok ? 0 : 1
+    }
+  }
+}
+
+test('stand-ins hold across runs: a password has the same one after a resume, and replays', async (t) => {
+  const dir = path.join(os.tmpdir(), 'bare-rehearsal-pw-' + Date.now())
+  const state = path.join(dir, 'state.json')
+  t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
+  let s = screen(vault, { keep: true, state })
+  await s.type('setpw a\rAlpha\rAlpha\r')
+  await s.type('setpw b\rBravo\rBravo\r')
+  await s.type('\x04')
+  s = screen(vault, { keep: true, state })
+  await s.type('open b\rBravo\r') // the second password, first
+  await s.type('open a\rAlpha\r')
+  await s.type('open a\rBravo\r')
+  const asks = entries(s, 'ask').map((e) => e.answer)
+  t.alike(asks, [
+    'secret-1',
+    'secret-1',
+    'secret-2',
+    'secret-2',
+    'secret-2',
+    'secret-1',
+    'secret-2'
+  ])
+  t.alike(
+    entries(s, 'result')
+      .filter((e) => e.n > 2)
+      .map((e) => e.code),
+    [0, 0, 1]
+  )
+  const saved = fs.readFileSync(state, 'utf8')
+  t.absent(
+    saved.includes('Alpha') || saved.includes('Bravo'),
+    'the state keeps digests, not passwords'
+  )
+  const journal = fs.readFileSync(path.join(dir, 'state.journal.jsonl'), 'utf8')
+  t.absent(journal.includes('Alpha') || journal.includes('Bravo'))
+  t.absent(journal.includes(JSON.parse(saved).secrets.salt), 'nor the salt of the stand-ins')
+  t.ok((await replay(s.app.report(), vault)).same, 'replayed, each opens or not as it did')
+})
+
+test('a snapshot has the world only as the workshop shares it', async (t) => {
+  const dir = path.join(os.tmpdir(), 'bare-rehearsal-share-' + Date.now())
+  const state = path.join(dir, 'state.json')
+  t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const { shareState, ...unshared } = vault // jot's shareState, left out
+  t.ok(shareState)
+  let s = screen(unshared, { keep: true, state })
+  await s.type('setpw a\rAlpha\rAlpha\r')
+  await s.type('\x04')
+  fs.rmSync(path.join(dir, 'state.journal.jsonl'))
+  s = screen(unshared, { keep: true, state })
+  const snap = entries(s, 'snapshot')[0]
+  t.is(snap.world, null, 'without shareState, no world')
+  t.absent('secrets' in snap)
+  const r = await replay(s.app.report(), unshared)
+  t.ok(
+    r.problems.some((p) => p.includes('shareState')),
+    'and replay says it cannot start there'
+  )
+})
+
+test('a path typed after report is kept nowhere, wherever report is in the line', async (t) => {
+  const dir = path.join(os.tmpdir(), 'bare-rehearsal-scrub-' + Date.now())
+  fs.mkdirSync(dir, { recursive: true })
+  t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const s = screen(jot)
+  await s.type(`jot init; report ${dir}/r.json\r`)
+  t.ok(fs.existsSync(path.join(dir, 'r.json')))
+  t.ok(s.shown().includes(dir), 'it is said on screen')
+  t.is(entries(s, 'command').pop().line, 'jot init; report')
+  t.absent(
+    JSON.stringify(s.app.journal.entries()).includes(dir),
+    'not in the journal, nor its output'
+  )
+  await s.type('echo hi && feedback idea: say where it goes\r')
+  t.is(entries(s, 'command').pop().line, 'echo hi && feedback')
+})
+
+test('the footer keeps F2 and leaving at 80 columns, and gives up the rest first', (t) => {
+  const w = { ...jot, side: { word: 'links', rows: () => [], show: () => false } }
+  const s = screen(w)
+  for (const [width, has] of [
+    [80, ['hint', 'help', 'F2 feedback', 'ctrl+d leave']],
+    [50, ['hint', 'help']]
+  ]) {
+    s.resize(width, 24)
+    const foot = s.shown().split('\n').pop()
+    for (const word of has) t.ok(foot.includes(word), `${width}: ${word}`)
+    t.ok(text.width(foot) <= width)
+  }
+  s.resize(140, 24)
+  t.ok(s.shown().split('\n').pop().includes('pgup scroll'), 'with room, all of it')
+})
+
+test('replay until a moment: the screen as the learner had it, for a test to go on from', async (t) => {
+  const s = screen(jot)
+  await s.type('jot init\r\r')
+  await s.type('jot add\r')
+  await s.type('feedback stuck: what does add want\r')
+  await s.type('jot add "hi"\r')
+  const r = s.app.report()
+  const res = await replay(r, jot, { until: (e) => e.type === 'feedback' })
+  t.ok(res.same, 'the same up to there')
+  const app = res.screen.app
+  t.is(app.course.step.id, 'add')
+  t.is(
+    app.journal
+      .entries()
+      .filter((e) => e.type === 'command')
+      .pop().line,
+    'jot add'
+  )
+  await res.screen.type('jot add "hi"\r')
+  t.is(
+    res.screen.app.journal
+      .entries()
+      .filter((e) => e.type === 'result')
+      .pop().code,
+    0
+  )
+})
+
+test('panel: the step as drawn, not what a command printed, not a side panel', async (t) => {
+  const side = {
+    word: 'pad',
+    help: 'a side panel',
+    width: 30,
+    minWidth: 100,
+    rows: () => ['THE SIDE PANEL']
+  }
+  const s = screen({ ...jot, side })
+  s.resize(124, 34)
+  await s.type('jot init\r')
+  const panel = s.panel()
+  t.ok(panel.includes(jot.steps[0].title), 'the title')
+  t.ok(panel.includes('✔'), 'the goals, ticked')
+  t.ok(s.shown().includes('THE SIDE PANEL'))
+  t.absent(panel.includes('THE SIDE PANEL'), 'not the side panel')
+  t.ok(s.shown().includes('$ jot init'))
+  t.absent(panel.includes('jot init'), 'not the terminal')
+  const small = screen(jot)
+  small.resize(40, 10)
+  t.ok(
+    small.panel().includes('task shows all of it'),
+    'only what fits: a short screen cuts the text'
+  )
+  t.absent(small.panel().includes('start one'))
+})
+
+test('replay says so when the report is for another workshop', async (t) => {
+  const { s } = await play(jot)
+  const res = await replay(s.app.report(), twoTerminals)
+  t.absent(res.same)
+  t.is(res.problems[0], `the report is for the workshop "${jot.id}", and this is "two-terminals"`)
+  const bare = await replay(s.app.journal.entries(), jot)
+  t.ok(bare.same, 'a journal alone has no workshop to compare')
+})
+
+test('the command line prints no colour into a pipe', (t) => {
+  const { spawnSync } = require('bare-subprocess')
+  const bin = path.join(__dirname, '..', 'bin.js')
+  const run = (...args) =>
+    spawnSync(Bare.argv[0], [bin, ...args], { cwd: path.join(__dirname, '..') }).stdout.toString()
+  const out = run('check', 'examples/jot/workshop.js')
+  t.ok(out.includes('✔ jot'), out)
+  t.absent(out.includes('\x1b['), 'no escape codes')
+})
+
+test('a session in real time replays at full speed: ctrl+c in a pause, enter when waited for', async (t) => {
+  const timed = {
+    ...jot,
+    programs: {
+      ...jot.programs,
+      slow: async (args, io, shell) => {
+        for (let i = 1; i <= 3; i++) {
+          await io.sleep(1000)
+          io.out('part ' + i)
+          shell.world.state.parts = i
+        }
+        return 0
+      },
+      launch: async (args, io, shell) => {
+        await io.enter('Waiting for the others (enter when they are)')
+        io.out('launched')
+        shell.world.state.launched = true
+        return 0
+      }
+    }
+  }
+  const dir = path.join(os.tmpdir(), 'bare-rehearsal-timed-' + Date.now())
+  fs.mkdirSync(dir, { recursive: true })
+  t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const s = screen(timed, { speed: 0.05 }) // a pause of 1000 is 50 ms
+  await s.type('slow\r')
+  await new Promise((resolve) => setTimeout(resolve, 75)) // in the second pause
+  await s.type('\x03')
+  const stopped = entries(s, 'result').pop()
+  t.is(stopped.code, 130)
+  t.alike(stopped.out, ['part 1', '^C'])
+  t.alike([entries(s, 'interrupt')[0].during, entries(s, 'interrupt')[0].sleep], ['sleep', 2])
+  await s.type('launch\r')
+  t.is(s.app.shell.pending.kind, 'enter')
+  await s.type('\r')
+  t.is(entries(s, 'enter').length, 1)
+  await s.type(`jot init; report ${dir}/r.json\r`)
+  fs.rmSync(path.join(dir, 'r.json'))
+
+  const again = await replay(s.app.report(), timed)
+  t.ok(
+    again.same,
+    'the same, at full speed: ' + JSON.stringify([again.trace, again.outputs, again.problems])
+  )
+  t.is(again.screen.app.world.state.parts, 1, 'stopped where they stopped it')
+  t.ok(again.screen.app.world.state.launched)
+  t.absent(fs.existsSync(path.join(dir, 'r.json')), 'and a replay writes no report')
 })

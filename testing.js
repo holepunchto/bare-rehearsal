@@ -5,6 +5,7 @@ const { Course } = require('./lib/course')
 const { App } = require('./lib/app')
 const { workshop: normalize, lint, shellOptions } = require('./lib/workshop')
 const text = require('./lib/text')
+const { Journal } = require('./lib/journal')
 
 // Driving a workshop without a person: for its tests, and for
 // `bare-rehearsal check`, which is how an agent sees whether a workshop works.
@@ -14,6 +15,9 @@ const text = require('./lib/text')
 //   walk(workshop)    follow the course's own hints from the first step
 //   fits(workshop)    draw the screen at sizes from 40x10 to 200x50
 //   check(workshop)   lint + walk + fits: → { ok, problems, log }
+//   play(workshop)    a learner on the screen who reads every hint: the
+//                     journal a real session would leave
+//   replay(report, workshop)  a report's session again: → what differs
 
 const strip = (s) => style.stripAnsi(s)
 
@@ -282,6 +286,17 @@ function screen(spec, opts = {}) {
   const resize = (width, height) => app.update({ type: 'resize', width, height })
   const rows = () => app.view().split('\n')
   const shown = () => rows().map(strip).join('\n')
+  // The step panel as drawn now: its title, the text that fits, the goals.
+  // Not the terminals, not a side panel, so a test of what the step says
+  // cannot pass on what a command printed. Rows joined by spaces: a phrase
+  // matches wherever the text wrapped.
+  const panel = () => {
+    app.view()
+    return (app._drawnPanel || [])
+      .map((row) => strip(row).trim())
+      .join(' ')
+      .replace(/\s+/g, ' ')
+  }
   const f = () => app.workshop.facts(app.world)
   // ctrl+t until the terminal with that id has focus.
   async function focus(id) {
@@ -290,7 +305,7 @@ function screen(spec, opts = {}) {
     }
     if (app.terms[app.focus].id !== id) throw new Error('no terminal called ' + id)
   }
-  return { app, type, resize, rows, shown, f, focus }
+  return { app, type, resize, rows, shown, panel, f, focus }
 }
 
 const SIZES = [
@@ -337,4 +352,303 @@ async function check(spec, opts = {}) {
   }
 }
 
-module.exports = { rig, walk, screen, fits, check, strip, SIZES }
+// ── a session, played and played again ─────────────────────────────────────
+
+// Answer what the screen is waiting for: an editor (with its `auto`), a
+// prompt, enter. → whether anything was.
+async function answer(s, opts = {}) {
+  const app = s.app
+  if (app.editor && !app.editor.note) {
+    const how = app.workshop.editors[app.editor.file]
+    if (how && typeof how.auto === 'function') app._closeEditor('save', how.auto(app.world))
+    else app._closeEditor('cancel')
+    await s.type('')
+    return true
+  }
+  const pending = app.shell.pending
+  if (!pending) return false
+  if (pending.kind === 'enter') {
+    await s.type('\r')
+    return true
+  }
+  if (pending.kind === 'password' || pending.kind === 'ask') {
+    const label = strip(pending.label).trim()
+    const answers = opts.answers || {}
+    await s.type((label in answers ? answers[label] : opts.password || 'pw') + '\r')
+    return true
+  }
+  return false
+}
+
+// Follow the course on the screen as a learner who asks `hint` until it
+// gives the command, and types it, would: from the first step to the first
+// fresh one (the drill has no hints) or the end, or opts.until (a step id).
+// → { s (the screen), problems }. Its journal: s.app.journal.entries().
+async function play(spec, opts = {}) {
+  const s = opts.screen || screen(spec, opts)
+  const app = s.app
+  const problems = []
+  let last = null
+  let repeats = 0
+  // A terminal free to type in: another one, or this one stopped (a server
+  // runs until ctrl+c, as a learner would stop it to go on).
+  const free = async () => {
+    if (!app.shell.busy) return
+    const idle = app.terms.find((term) => !term.shell.busy)
+    if (idle) await s.focus(idle.id)
+    else await s.type('\x03')
+  }
+  let guard = 0
+  for (; guard < (opts.limit || 500); guard++) {
+    const step = app.course.step
+    if (app.course.finished || (opts.until && step.id === opts.until)) break
+    if (step.fresh && !opts.drill) break
+    await free()
+    if (app.course.done(app.world)) {
+      await s.type('\r')
+      continue
+    }
+    const hints = () => app.journal.entries().filter((e) => e.type === 'hint')
+    await s.type('hint\r')
+    let h = hints().pop()
+    if (!h.command) {
+      await s.type('hint\r')
+      h = hints().pop()
+    }
+    if (!h.command) {
+      problems.push(`${step.id}: no command hinted: ${h.text}`)
+      break
+    }
+    const key = step.id + '\n' + h.goal + '\n' + h.command
+    repeats = key === last ? repeats + 1 : 0
+    last = key
+    if (repeats >= 3) {
+      problems.push(`${step.id}: "${h.goal}" not met after its hint, three times: ${h.command}`)
+      break
+    }
+    if (h.terminal) await s.focus(h.terminal)
+    if (h.command !== 'ctrl+c' && app.shell.busy) {
+      problems.push(
+        `${step.id}: the hint says to type in ${h.terminal || 'the terminal'}, which is busy`
+      )
+      break
+    }
+    await s.type(h.command === 'ctrl+c' ? '\x03' : h.command + '\r')
+    for (let i = 0; i < 20; i++) {
+      if (!(await answer(s, opts))) break
+    }
+  }
+  if (guard === (opts.limit || 500)) {
+    problems.push(`still at ${app.course.step.id} after ${guard} turns`)
+  }
+  return { s, problems }
+}
+
+// The words that change nothing a replay could check (`report` writes a
+// file, `feedback` opens a form), and are not replayed.
+const ASIDE = new Set(['report', 'feedback'])
+
+// A report's session again, on the workshop as it is now: every command in
+// its terminal, every answer, editor save, ctrl+c and enter, through drills
+// and resets, and a resume where the learner left and came back. Then what
+// differs from what the learner saw.
+//
+// report: a report (lib/report.js) or its journal. opts.normalize: (line) →
+// line, for output that differs every run (keys, times); the workshop's
+// `normalize` and a mask of long keys are used by default. opts.until:
+// (entry, i) → true to stop before that entry, leaving the screen where the
+// learner was then: how a test starts from their moment (compared only up
+// to there).
+//
+// → { same, trace: { same, at, expected, got }, outputs: [{ n, line, term,
+//     expected, got }], problems, journal, screen }
+async function replay(report, spec, opts = {}) {
+  const w = normalize(spec)
+  const entries = Array.isArray(report) ? report : report.journal
+  const out = new Journal(null)
+  const problems = []
+  const theirs = !Array.isArray(report) && report.about && report.about.workshop
+  if (theirs && theirs.id && theirs.id !== w.id) {
+    problems.push(`the report is for the workshop "${theirs.id}", and this is "${w.id}"`)
+  }
+  let s = null
+  const make = (restore) => {
+    if (s) s.app.journal = Journal.none // the run before is over, as its process was
+    s = screen(w, { ...opts, journal: out, restore, inert: true })
+    const size = report.session && report.session.terminal
+    if (size && size.width) s.resize(size.width, size.height)
+  }
+  const at = (e) => {
+    if (!e.term) return true
+    const i = s.app.terms.findIndex((term) => term.id === e.term)
+    if (i === -1) {
+      problems.push(`no terminal called ${e.term} now`)
+      return false
+    }
+    s.app.focus = i
+    return true
+  }
+  let end = entries.length
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]
+    const next = entries[i + 1]
+    if (opts.until && opts.until(e, i)) {
+      end = i
+      break
+    }
+    if (e.type === 'start') {
+      if (next && next.type === 'snapshot' && next.world === null) {
+        problems.push(
+          'the report begins part way, and its snapshot has no world (the workshop had no shareState when it was made): replayed from the start'
+        )
+        make(null)
+      } else if (next && next.type === 'snapshot') make(next)
+      else if (s && e.resumed) make(s.app._state())
+      else {
+        if (!s && e.resumed) problems.push('the report begins part way, with no snapshot')
+        make(null)
+      }
+      continue
+    }
+    if (!s) make(null)
+    const app = s.app
+    if (e.type === 'command') {
+      if (e.word && ASIDE.has(e.line.split(' ')[0])) continue
+      if (!at(e)) continue
+      if (app.editor) {
+        problems.push(`an editor was open in the replay before: ${e.line}`)
+        app._closeEditor('cancel')
+      }
+      if (app.shell.busy) {
+        problems.push(`${e.term || 'the terminal'} was still busy before: ${e.line}`)
+        continue
+      }
+      // stopped with ctrl+c in a pause: at full speed, stop it at that pause
+      for (let k = i + 1; k < entries.length; k++) {
+        const x = entries[k]
+        if (x.session !== e.session) break
+        if (x.type === 'result' && x.n === e.n && x.code !== null) break
+        if (x.type === 'interrupt' && x.term === e.term) {
+          if (x.during === 'sleep') app.shell.stopAtSleep = x.sleep
+          else if (x.during === 'busy') app.shell.stopAtSleep = x.sleep + 1
+          break
+        }
+      }
+      await s.type(e.line + '\r')
+      app.shell.stopAtSleep = 0
+    } else if (e.type === 'ask') {
+      if (!at(e)) continue
+      const pending = app.shell.pending
+      if (!pending || (pending.kind !== 'password' && pending.kind !== 'ask')) {
+        problems.push(`nothing asked "${e.label}" in the replay`)
+        continue
+      }
+      await s.type(e.answer + '\r')
+    } else if (e.type === 'edit') {
+      if (!at(e)) continue
+      if (!app.editor || app.editor.note) {
+        problems.push(`no editor open for ${e.file} in the replay`)
+        continue
+      }
+      if (e.cancelled || e.value === null) app._closeEditor('cancel')
+      else app._closeEditor('save', e.value)
+      await s.type('')
+    } else if (e.type === 'interrupt') {
+      if (!at(e)) continue
+      if (app.shell.busy) await s.type('\x03') // else: stopped at its pause already
+    } else if (e.type === 'enter') {
+      if (!at(e)) continue
+      if (!app.shell.pending || app.shell.pending.kind !== 'enter') {
+        problems.push('nothing waited for enter in the replay')
+        continue
+      }
+      await s.type('\r')
+    } else if (e.type === 'step' && e.via === 'enter') {
+      if (!at(e)) continue
+      await s.type('\r')
+    }
+  }
+  if (!s) make(null)
+  const result = compare(entries.slice(0, end), out.entries(), {
+    normalize: opts.normalize || w.normalize,
+    problems
+  })
+  return { ...result, screen: s }
+}
+
+// What two journals of the same session did differently.
+function compare(expected, got, { normalize = null, problems = [] } = {}) {
+  const mask = (line) =>
+    (normalize ? normalize(line) : line).replace(/\b(?=[0-9a-z]*\d)[0-9a-z]{16,}\b/g, '<key>')
+  const aside = (e) => e.type === 'command' && e.word && ASIDE.has(e.line.split(' ')[0])
+  const skip = new Set()
+  for (const e of expected.concat(got)) if (aside(e)) skip.add(e.session + ':' + e.n)
+  const trace = (list) =>
+    list
+      .filter(
+        (e) => !skip.has(e.session + ':' + e.n) || (e.type !== 'command' && e.type !== 'result')
+      )
+      .map((e) => {
+        const where = e.term ? `[${e.term}] ` : ''
+        if (e.type === 'command') return `${where}$ ${e.line}`
+        if (e.type === 'result') return `${where}→ ${e.code === null ? 'runs on' : e.code}`
+        if (e.type === 'tick') return `✔ ${e.goal}`
+        if (e.type === 'slip') return `! ${e.id}`
+        if (e.type === 'step') return `step ${e.from} → ${e.to}`
+        if (e.type === 'ask') return `${where}? ${e.label}`
+        // ctrl+c shows in the code, 130: at full speed a replay may stop a
+        // command at its pause before the ctrl+c entry is reached
+        if (['drill', 'reset', 'finish', 'enter', 'edit'].includes(e.type)) {
+          return where + e.type
+        }
+        return null
+      })
+      .filter((x) => x !== null)
+  const a = trace(expected)
+  const b = trace(got)
+  let first = -1
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if (a[i] !== b[i]) {
+      first = i
+      break
+    }
+  }
+  const results = (list) =>
+    list.filter((e) => e.type === 'result' && !skip.has(e.session + ':' + e.n))
+  const commands = new Map(
+    expected.filter((e) => e.type === 'command').map((e) => [e.session + ':' + e.n, e])
+  )
+  const ra = results(expected)
+  const rb = results(got)
+  const outputs = []
+  for (let i = 0; i < Math.min(ra.length, rb.length); i++) {
+    const x = (ra[i].out || []).map(mask)
+    const y = (rb[i].out || []).map(mask)
+    if (x.join('\n') === y.join('\n')) continue
+    const c = commands.get(ra[i].session + ':' + ra[i].n)
+    outputs.push({
+      n: ra[i].n,
+      line: c ? c.line : null,
+      term: ra[i].term || null,
+      expected: ra[i].out,
+      got: rb[i].out
+    })
+  }
+  const same = first === -1
+  return {
+    same: same && outputs.length === 0 && problems.length === 0,
+    trace: same
+      ? { same }
+      : {
+          same,
+          at: first,
+          expected: a.slice(Math.max(0, first - 3), first + 3),
+          got: b.slice(Math.max(0, first - 3), first + 3)
+        },
+    outputs,
+    problems,
+    journal: got
+  }
+}
+
+module.exports = { rig, walk, screen, fits, check, play, replay, compare, strip, SIZES }

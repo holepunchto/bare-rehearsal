@@ -74,7 +74,7 @@ Lints the workshop, follows its own hints from the first step (each hinted comma
 written, move the world on, and slip nothing), proves the drill can be finished (every earlier step
 again, in a fresh world), and draws the screen at sizes from 40x10 to 200x50.
 Exits 0 when nothing is wrong. The same pieces are in `bare-rehearsal/testing` for a workshop's own
-tests: `rig`, `walk`, `screen`, `fits`, `check`.
+tests: `rig`, `walk`, `screen`, `fits`, `check`, and `play` / `replay` for sessions.
 
 ## API
 
@@ -90,8 +90,26 @@ fallback)` fills in the commands a workshop does not simulate.
   mouse wheel, pgup/pgdn or shift+↑/↓, a click picks a terminal, and ctrl+o zooms one to full
   height. A click on a key, link or path copies it to the clipboard (OSC 52, and wl-copy, xclip,
   xsel or pbcopy when there), and `copy` copies the last one on screen (`copy invite`: the one on the last line
-  saying "invite"). See `examples/two-terminals`.
+  saying "invite"; after `report`, `copy` and `copy report` copy the report's path). See
+  `examples/two-terminals`.
 - `Shell`, `Course`, `App`, `complete`, `parse`, `jq`, `lint`, `store`, `text`, `fake`: the parts.
+
+## Feedback and reports
+
+Every rehearsal keeps a journal of what happened, locally. **F2** (or `feedback`) adds a note about
+the step in hand: stuck, missing docs, a poor hint. **`report`** writes the whole session, notes
+and versions to one file for the learner to send; passwords typed at a prompt are not in it, nor
+anything else from their machine. Two fields put the workshop's version in it:
+
+```js
+toolVersion: '3.8.1',
+source: { dir: __dirname, package: require('./package.json') },
+```
+
+To read one: `bare-rehearsal digest report.json` (steps, stuck points, notes), and
+`bare-rehearsal replay report.json workshop.js` (the session again on this version, and what
+differs). With Claude Code, the `evaluate-report` skill turns a report into findings, patches with
+tests, and issue drafts. See [docs/reports.md](docs/reports.md).
 
 ## Writing one
 

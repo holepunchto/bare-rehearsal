@@ -179,8 +179,11 @@ bare node_modules/bare-rehearsal/bin.js check lib/workshop.js --log
 Fix whatever it reports, until it passes. Then write the workshop's own tests with
 `bare-rehearsal/testing` (`rig`, `screen`, `walk`). bare-rehearsal's own `test/index.js` shows each
 of them in use, against the jot example: typing through `screen()` to the summary, `complete()`,
-ctrl+c, saving. multisig-rehearsal's tests cover more ground (refusals, every slip, the editor, a
-password) but predate the testing entry and build their own rig.
+ctrl+c, saving. `play(workshop, { until: '<step id>' })` gets a screen to a step by its hints. To
+test what a step says, use the screen's `panel()`, the step as drawn: a phrase a command printed
+cannot pass for it, and text cut off on a short screen fails. multisig-rehearsal's tests cover more
+ground (refusals, every slip, the editor, a password) but predate the testing entry and build their
+own rig.
 
 What to test: refusals in the tool's words, each slip, completion offering the right kinds, the
 drill to its summary through the screen, a typed password not saved.
@@ -203,6 +206,17 @@ What it rehearses, how to run it, the steps, and two sections that must be hones
 the real thing** (what is taken from source, what is approximated) and **What is not like the real
 thing** (lengths, waits, other people, the network).
 
+## 15. Reports
+
+Give the workshop `toolVersion` (the version of the tool it copies) and `source: { dir, package }`
+(its package folder and package.json), so a learner's report says which tool and which files it
+was made on. If some output differs on every run (keys made at random, times), give it
+`normalize(line)` so `replay` can tell a real difference from those. If its world holds anything
+derived from a secret, give it `shareState(state)` to take that out; without one, a report keeps
+no world at all. Add a
+`test('a report replays the same')` with `play` and `replay` from `bare-rehearsal/testing`. Say in
+the README where reports go (`reportTo`). See [reports.md](reports.md).
+
 ## Checklist
 
 - [ ] `bare-rehearsal check` passes
@@ -213,3 +227,4 @@ thing** (lengths, waits, other people, the network).
 - [ ] nothing secret in the saved state
 - [ ] run through `npm start` in a real terminal, resized, interrupted, resumed
 - [ ] README says what is not real
+- [ ] `toolVersion` and `source` set; a played session replays the same

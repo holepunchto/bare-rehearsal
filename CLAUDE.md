@@ -34,6 +34,9 @@ npm run lint                                      # prettier --check . && lunte
 bare bin.js check <workshop.js>                   # lint the workshop, walk its hints, draw it at 5 sizes
 bare bin.js check <workshop.js> --log             # ... and print every hinted command and its output
 bare bin.js start <workshop.js> [--fresh] [--no-save] [--state f]   # open it in this terminal
+bare bin.js digest <report.json>                  # a learner's report, read: steps, stuck points, notes
+bare bin.js replay <report.json> <workshop.js>    # their session again, here: what differs
+bare bin.js about <workshop.js>                   # the commit and fingerprint a report made here would have
 ```
 
 `check` is the loop for building a workshop: it exits 0 only when every hint, run as written, gets
@@ -45,25 +48,29 @@ a person (or a pty harness).
 
 ## Map
 
-| File                      | What it is                                                                                                                                                     |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lib/workshop.js`         | **The contract**: every field of a workshop, defaults, `lint`. Read this first.                                                                                |
-| `lib/shell.js`            | The fake terminal: quotes, `$()`, `$VAR`, `\|`, `;`, `&&`, `>`, `>>`, `#`; built-ins (cat ls rm echo pwd cd clear export jq, editors); the `io` a program gets |
-| `lib/paparam.js`          | `cli(define, { kinds })`: a shell program from a paparam definition, with tab completion from its catalog                                                      |
-| `lib/course.js`           | Steps, latched goals, two-level hints, slips told once, the drill                                                                                              |
-| `lib/app.js`              | The bare-tui screen: header, step panel (+ optional side panel), terminal, footer; keys; the rehearsal's words                                                 |
-| `lib/complete.js`         | Tab completion: env vars, first words, then the program's own `.complete`                                                                                      |
-| `lib/terminal.js`         | `run()`: opens the App with bare-tui, with the resize fallback (see findings)                                                                                  |
-| `lib/store.js`            | Saving to `~/.<id>/state.json`, atomically                                                                                                                     |
-| `lib/text.js`             | Widths, wrapping that keeps colour, prose with `commands` in bold, colours                                                                                     |
-| `lib/fake.js`             | Deterministic made-up keys (z-base-32) and hashes                                                                                                              |
-| `testing.js`              | `rig`, `walk`, `screen`, `fits`, `check`: driving a workshop without a person                                                                                  |
-| `bin.js`                  | `check` and `start`                                                                                                                                            |
-| `lib/grammar.js`          | `snapshot(root)` → a paparam tree as JSON; `build(json, paparam, { runner, bail })` → the tree again, with other runners                                       |
-| `lib/clipboard.js`        | `copy(text, { output })`: OSC 52 and the platform's tool; `wordAt`, `lastValue` for click-to-copy and the `copy` word                                          |
-| `examples/jot/`           | The template workshop: a made-up tool, 3 steps and a drill                                                                                                     |
-| `examples/two-terminals/` | The template for several terminals: a server on one machine, used from another, stopped with ctrl+c                                                            |
-| `docs/plans/`             | Plans (repo only, not published): pear's definitions export, with a patch; reuse                                                                               |
+| File                      | What it is                                                                                                                                                                       |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lib/workshop.js`         | **The contract**: every field of a workshop, defaults, `lint`. Read this first.                                                                                                  |
+| `lib/shell.js`            | The fake terminal: quotes, `$()`, `$VAR`, `\|`, `;`, `&&`, `>`, `>>`, `#`; built-ins (cat ls rm echo pwd cd clear export jq, editors); the `io` a program gets                   |
+| `lib/paparam.js`          | `cli(define, { kinds })`: a shell program from a paparam definition, with tab completion from its catalog                                                                        |
+| `lib/course.js`           | Steps, latched goals, two-level hints, slips told once, the drill                                                                                                                |
+| `lib/app.js`              | The bare-tui screen: header, step panel (+ optional side panel), terminal, footer; keys; the rehearsal's words                                                                   |
+| `lib/complete.js`         | Tab completion: env vars, first words, then the program's own `.complete`                                                                                                        |
+| `lib/terminal.js`         | `run()`: opens the App with bare-tui, with the resize fallback (see findings)                                                                                                    |
+| `lib/store.js`            | Saving to `~/.<id>/state.json`, atomically                                                                                                                                       |
+| `lib/journal.js`          | What happened, as JSON lines beside the state (in memory with nothing saved); every entry type is listed at its top                                                              |
+| `lib/feedback.js`         | The F2 note form: a kind and some text                                                                                                                                           |
+| `lib/report.js`           | `about` (versions, commit, fingerprint), `build` (the report), `digest` (markdown: steps, stuck points, notes)                                                                   |
+| `docs/reports.md`         | Feedback, reports, replay, evaluation by Claude, and what CI and live sessions would add                                                                                         |
+| `lib/text.js`             | Widths, wrapping that keeps colour, prose with `commands` in bold, colours                                                                                                       |
+| `lib/fake.js`             | Deterministic made-up keys (z-base-32) and hashes                                                                                                                                |
+| `testing.js`              | `rig`, `walk`, `screen` (`panel()`: the step as drawn), `fits`, `check`: driving a workshop without a person; `play`, `replay`, `compare`: a session, and the same session again |
+| `bin.js`                  | `check`, `start`, `digest`, `replay`, `about`                                                                                                                                    |
+| `lib/grammar.js`          | `snapshot(root)` → a paparam tree as JSON; `build(json, paparam, { runner, bail })` → the tree again, with other runners                                                         |
+| `lib/clipboard.js`        | `copy(text, { output })`: OSC 52 and the platform's tool; `wordAt`, `lastValue` for click-to-copy and the `copy` word                                                            |
+| `examples/jot/`           | The template workshop: a made-up tool, 3 steps and a drill                                                                                                                       |
+| `examples/two-terminals/` | The template for several terminals: a server on one machine, used from another, stopped with ctrl+c                                                                              |
+| `docs/plans/`             | Plans (repo only, not published): pear's definitions export, with a patch; reuse                                                                                                 |
 
 `index.js` exports everything, plus `bind(workshop)` → `{ Shell, Course, App, run, store }` with the
 workshop already in them.
@@ -86,8 +93,13 @@ These were decided with the user. Changing one is a decision, not a cleanup.
 6. **Say what is not real.** Every workshop's README has "How close to the real thing" and "What is
    not like the real thing". The header always says it is simulated.
 7. **Never keep a secret the learner typed.** State is saved in the clear. Keep a salted digest if
-   a check needs one (multisig-rehearsal does PBKDF2).
-8. **Bare only**, bare-tui for anything on screen. The maintainer pushes, publishes and releases;
+   a check needs one (multisig-rehearsal does PBKDF2). The journal keeps a password typed at a
+   prompt as a stand-in (`secret-1`), and `report <path>`, `feedback <text>` as the word alone.
+   A report has the world only through the workshop's `shareState`.
+8. **Reports are the learner's to send.** The journal is always kept, locally; nothing leaves the
+   machine but a file they write with `report` and send themselves. A report holds no real path,
+   user or host name. Evaluating one proposes patches and issue drafts; it files nothing.
+9. **Bare only**, bare-tui for anything on screen. The maintainer pushes, publishes and releases;
    do not commit, push or publish unless asked.
 
 ## Measured findings
@@ -127,12 +139,25 @@ Each of these cost time once. Most of the odd-looking code exists because of one
   largest cost was copying about 250 lines of pear plumbing from multisig-rehearsal (see
   docs/plans/reuse.md: a shared pear kit).
 
+- **Replay needs the screen, not the rig.** A session is more than commands: words (`next`,
+  `drill yes`), enter on an empty line, editor saves, prompt answers and resumes all change what
+  happens next. `replay` drives an App per run, restores the last one's state at a resume (what
+  ran there stops, as it did), and answers prompts with the journal's stand-ins.
+- **One editor slot.** F2 over an open editor must keep the editor and its promise (`under`), or
+  the command that opened it never ends.
+- **Ticks print while a server runs.** What the rehearsal prints (ticks, step headers, the summary)
+  goes through `shell.say`, which marks the lines, so a command's captured output is only the
+  command's.
+
 ## Status
 
 - Works: the module, the jot example, multisig-rehearsal ported onto it (its 26 original tests pass
   unchanged apart from imports, plus the real-pear comparison), and a workshop built by an agent
   from the docs.
+- Works too: a journal of every session, F2 notes, `report`, and `digest`/`replay` to read one
+  (docs/reports.md); a session played and replayed the same on jot, two-terminals,
+  multisig-rehearsal and hyperscion-workshop, across a leave and a resume.
 - Not done: published to npm (multisig-rehearsal depends on it with `file:../bare-rehearsal`);
-  typeahead while a command runs (keys are dropped; the test kit waits instead); a workshop for a
-  tool without a paparam definition (possible: a program is just a function); macOS runs.
+  a workshop for a tool without a paparam definition (possible: a program is just a function);
+  macOS runs; reports evaluated in CI, and live sessions (docs/reports.md says how).
 - Next: see [docs/plans/reuse.md](docs/plans/reuse.md).

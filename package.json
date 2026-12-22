@@ -17,6 +17,8 @@
     "testing.js",
     "lib",
     "docs/authoring.md",
+    "docs/reports.md",
+    ".claude/skills",
     "examples",
     "CLAUDE.md",
     "NOTICE"
@@ -30,11 +32,13 @@
   },
   "dependencies": {
     "bare-ansi-escapes": "^2.2.4",
+    "bare-crypto": "^1.18.0",
     "bare-env": "^3.0.1",
     "bare-fs": "^4.10.0",
     "bare-os": "^3.9.4",
     "bare-path": "^3.1.2",
     "bare-subprocess": "^6.2.3",
+    "bare-tty": "^5.2.2",
     "bare-tui": "^0.3.0",
     "bare-tui-paparam": "^0.2.0",
     "paparam": "^1.16.0"
