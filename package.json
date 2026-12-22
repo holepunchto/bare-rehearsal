@@ -1,6 +1,6 @@
 {
   "name": "bare-rehearsal",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Build terminal rehearsals on Bare: a tool's real command grammar, a simulated world, a course of steps that teaches the order of operations",
   "main": "index.js",
   "bin": {
