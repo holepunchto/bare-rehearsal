@@ -1,0 +1,50 @@
+{
+  "name": "bare-rehearsal",
+  "version": "0.0.0",
+  "description": "Build terminal rehearsals on Bare: a tool's real command grammar, a simulated world, a course of steps that teaches the order of operations",
+  "main": "index.js",
+  "bin": {
+    "bare-rehearsal": "bin.js"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./testing": "./testing.js",
+    "./package": "./package.json"
+  },
+  "files": [
+    "bin.js",
+    "index.js",
+    "testing.js",
+    "lib",
+    "docs/authoring.md",
+    "examples",
+    "CLAUDE.md",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "brittle-bare test/index.js",
+    "check": "bare bin.js check examples/jot/workshop.js",
+    "jot": "bare bin.js start examples/jot/workshop.js",
+    "format": "prettier --write . && lunte --fix",
+    "lint": "prettier --check . && lunte"
+  },
+  "dependencies": {
+    "bare-ansi-escapes": "^2.2.4",
+    "bare-env": "^3.0.1",
+    "bare-fs": "^4.10.0",
+    "bare-os": "^3.9.4",
+    "bare-path": "^3.1.2",
+    "bare-subprocess": "^6.2.3",
+    "bare-tui": "^0.3.0",
+    "bare-tui-paparam": "^0.2.0",
+    "paparam": "^1.16.0"
+  },
+  "devDependencies": {
+    "brittle": "^4.6.1",
+    "lunte": "^1.8.7",
+    "prettier": "^3.10.3",
+    "prettier-config-holepunch": "^2.0.0"
+  },
+  "author": "Holepunch Inc",
+  "license": "Apache-2.0"
+}
