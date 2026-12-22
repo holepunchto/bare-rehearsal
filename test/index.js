@@ -595,7 +595,7 @@ test('copy after report takes the report path, not the key before it, and keeps 
   t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
   const copied = []
   const s = screen(jot, { clipboard: (v) => copied.push(v) })
-  s.resize(100, 30)
+  s.resize(200, 30) // wide: a long tmpdir (macOS) would wrap, and not be found
   await s.type('jot init\r')
   await s.type('jot share\r')
   const link = s.app.shell.lines.map(text.strip).find((l) => l.startsWith('jot://'))
@@ -846,7 +846,7 @@ test('report: one file, with the journal and what it ran on, and no path of your
     source: { dir: path.join(__dirname, '..'), package: require('../package.json') }
   }
   const s = screen(w)
-  s.resize(100, 30)
+  s.resize(200, 30) // wide: a long tmpdir (macOS) would wrap, and not be found
   await s.type('jot init\r')
   await s.type('feedback a note\r')
   await s.type(`report ${dir}/r.json\r`)
@@ -1091,6 +1091,7 @@ test('a path typed after report is kept nowhere, wherever report is in the line'
   fs.mkdirSync(dir, { recursive: true })
   t.teardown(() => fs.rmSync(dir, { recursive: true, force: true }))
   const s = screen(jot)
+  s.resize(200, 30) // wide: a long tmpdir (macOS) would wrap, and not be found
   await s.type(`jot init; report ${dir}/r.json\r`)
   t.ok(fs.existsSync(path.join(dir, 'r.json')))
   t.ok(s.shown().includes(dir), 'it is said on screen')

@@ -1,6 +1,6 @@
 {
   "name": "bare-rehearsal",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Build terminal rehearsals on Bare: a tool's real command grammar, a simulated world, a course of steps that teaches the order of operations",
   "main": "index.js",
   "bin": {
@@ -48,6 +48,10 @@
     "lunte": "^1.8.7",
     "prettier": "^3.10.3",
     "prettier-config-holepunch": "^2.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/holepunchto/bare-rehearsal.git"
   },
   "author": "Holepunch Inc",
   "license": "Apache-2.0"
